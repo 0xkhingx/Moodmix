@@ -4,7 +4,7 @@ Pinned to an exact Hugging Face revision and verified by SHA-256, so builds
 are reproducible and a tampered/changed upstream file fails loudly.
 
 Usage:  python scripts/fetch_models.py
-Run at image build time (Dockerfile.api / pxxl.toml) and in CI.
+Run at image build time (Dockerfile / pxxl.toml) and in CI.
 Uses only the standard library so it can run before pip installs anything.
 """
 

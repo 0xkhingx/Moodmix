@@ -1,6 +1,6 @@
 # Deploying MoodMix
 
-Two services: the **web app** (Next.js, `web/`, e.g. Vercel) and the **API** (FastAPI, `api.py`, e.g. PXXL via `Dockerfile.api` / `pxxl.toml`).
+Two services: the **web app** (Next.js, `web/`, e.g. Vercel) and the **API** (FastAPI, `api.py`, built from the root `Dockerfile` (Beep, PXXL) / `pxxl.toml`).
 
 ## API (PXXL or any Docker host)
 

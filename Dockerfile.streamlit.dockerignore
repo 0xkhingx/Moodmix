@@ -21,12 +21,5 @@ web/node_modules/
 web/.next/
 web/out/
 reports/
-
-# API image serves ONNX; torch weights and training artefacts are not needed.
-models/*.pth
-models/text_history.pkl
-models/text_mood_model.pkl
-# Fetched inside the image by scripts/fetch_models.py
-models/goemotions/
 data/CREMA-D/
 data/goemotions/
