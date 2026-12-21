@@ -23,6 +23,8 @@ COPY api.py ./
 COPY src/ ./src/
 COPY config/ ./config/
 COPY models/ ./models/
+# Fail the build (not the boot) if a Git LFS pointer slipped in instead of a model.
+RUN ! grep -rl "git-lfs.github.com/spec" models/
 
 # PXXL injects $PORT and routes to it; default to 8000 for local runs.
 EXPOSE 8000
