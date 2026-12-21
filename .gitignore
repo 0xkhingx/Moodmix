@@ -6,6 +6,7 @@ __pycache__/
 data/TESS/
 data/processed/
 *.npz
+!models/text_models.npz
 *.npy
 
 # Local run logs

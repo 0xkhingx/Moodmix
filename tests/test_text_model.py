@@ -47,3 +47,28 @@ class TestFallback:
         assert m.mode == "lr"
         assert m.labels == ["angry", "fearful", "happy", "sad", "surprised"]
         assert abs(m.predict_proba("I am happy").sum() - 1.0) < 1e-6
+
+
+def test_numpy_port_matches_sklearn_pickles():
+    """models/text_models.npz + numpy must reproduce the sklearn .pkl models."""
+    import pickle
+
+    pytest.importorskip("sklearn")
+    from src.features import clean_text
+
+    pipe = pickle.load(open(text_model.LR_PATH, "rb"))
+    comb = pickle.load(open(text_model.COMBINER_PATH, "rb"))
+    lines = (Path(__file__).resolve().parent.parent / "data" / "text_emotion" / "test.txt")
+    texts = [l.split(";")[0] for l in lines.read_text(encoding="utf-8").splitlines()[:300]] if lines.exists() else []
+    texts += ["I finally got the job!!", "ew, gross", "", "!!!", "the train leaves at nine 9:30", "Ça va très bien"]
+    npz = np.load(text_model.NPZ_PATH)
+    vec = text_model.Tfidf(npz["tfidf_terms"].tolist(), npz["tfidf_idf"])
+    lr = text_model.Softmax(npz["lr_coef"], npz["lr_intercept"], npz["lr_classes"])
+    st = text_model.Softmax(npz["stacker_coef"], npz["stacker_intercept"], npz["stacker_classes"])
+    cleaned = [clean_text(t) for t in texts]
+    ref_x = pipe["vectorizer"].transform(cleaned).toarray()
+    np.testing.assert_allclose(vec.transform(cleaned), ref_x, atol=1e-12)
+    np.testing.assert_allclose(lr.predict_proba(ref_x), pipe["model"].predict_proba(ref_x), atol=1e-9)
+    x = np.random.default_rng(0).normal(size=(50, comb["model"].coef_.shape[1]))
+    np.testing.assert_allclose(st.predict_proba(x), comb["model"].predict_proba(x), atol=1e-9)
+    assert list(st.classes_) == list(comb["model"].classes_)

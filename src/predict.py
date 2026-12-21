@@ -62,6 +62,7 @@ class _OnnxSpeech:
         so = ort.SessionOptions()
         so.intra_op_num_threads = 2
         so.inter_op_num_threads = 1
+        so.enable_cpu_mem_arena = False  # lower peak RAM on small instances
         self.session = ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
 
     def logits(self, batch):  # (B, 3, F, T) float32

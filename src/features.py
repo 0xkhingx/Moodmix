@@ -3,7 +3,7 @@
 Keeping a single implementation guarantees the model sees identically
 processed inputs at train and inference time.
 
-The DSP below is a numpy/scipy port of the librosa calls the model was trained
+The DSP below is a numpy port of the librosa calls the model was trained
 with (melspectrogram, power_to_db, effects.trim, load), so the serving image
 doesn't need librosa + numba + llvmlite (~150 MB). tests/test_features.py
 checks it against librosa whenever librosa is installed.

@@ -20,7 +20,8 @@ jobs:
       - name: System deps
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsndfile1 ffmpeg
       - name: Install
-        run: pip install -r requirements-api.txt pytest pandas # pandas: tests import src.preprocess
+        # librosa/sklearn/pandas: training-side tests + checks that the numpy serving code matches them
+        run: pip install -r requirements-api.txt pytest pandas librosa scikit-learn==1.8.0
       - name: Fetch models
         run: python scripts/fetch_models.py
       - name: Test
