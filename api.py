@@ -23,7 +23,6 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-import librosa
 import numpy as np
 from dotenv import load_dotenv
 from typing import Literal
@@ -37,6 +36,7 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
 from src import feedback as feedback_store  # noqa: E402
+from src.features import load_audio  # noqa: E402
 from src.predict import _load_speech, _load_text, predict  # noqa: E402
 from src.spotify_client import (  # noqa: E402
     EMOTIONS,
@@ -369,7 +369,7 @@ def predict_speech_endpoint(file: UploadFile = File(...), mode: Mode = Form("mat
             tmp.write(data)
             tmp_path = tmp.name
         try:
-            audio_arr, _ = librosa.load(tmp_path, sr=SR)
+            audio_arr = load_audio(tmp_path, SR)
         except Exception as e:
             log.info("Audio decode failed for %s: %s", suffix, e)
             raise HTTPException(status_code=400, detail="Could not decode audio. Try recording again.")

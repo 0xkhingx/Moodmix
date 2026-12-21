@@ -2,7 +2,6 @@ import json
 import logging
 from pathlib import Path
 
-import librosa
 import numpy as np
 
 from src.features import (  # noqa: F401  (re-exported for callers/tests)
@@ -13,6 +12,8 @@ from src.features import (  # noqa: F401  (re-exported for callers/tests)
     TARGET_FRAMES,
     clean_text,
     mel_from_array,
+    resample,
+    trim,
 )
 from src.spotify_client import INDEX_TO_EMOTION, get_mood_info
 
@@ -115,7 +116,7 @@ def _speech_windows(audio_data):
     """Trim silence and split into overlapping windows at SR."""
     audio = np.asarray(audio_data, dtype=np.float32)
     if audio.size and np.max(np.abs(audio)) > 0:
-        trimmed, _ = librosa.effects.trim(audio, top_db=TRIM_TOP_DB)
+        trimmed, _ = trim(audio, top_db=TRIM_TOP_DB)
         if trimmed.size >= int(MIN_SPEECH_SECONDS * SR):
             audio = trimmed
     win = int(WINDOW_SECONDS * SR)
@@ -138,7 +139,7 @@ def predict_speech(audio_data, sr=SR):
     model = _load_speech()
     labels = _load_speech_labels()
     if sr != SR:
-        audio_data = librosa.resample(np.asarray(audio_data, dtype=np.float32), orig_sr=sr, target_sr=SR)
+        audio_data = resample(audio_data, sr, SR)
     windows = _speech_windows(audio_data)
     # (B, F, T, 3) -> (B, 3, F, T)
     batch = np.stack([mel_from_array(w, SR) for w in windows]).transpose(0, 3, 1, 2)
