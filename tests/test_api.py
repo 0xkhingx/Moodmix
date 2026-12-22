@@ -318,7 +318,8 @@ class TestPlaylistTracks:
             r = client.get("/tracks", params={"mood": "sad", "mode": "lift"})
         tracks = r.json()["tracks"]
         assert len(tracks) == api.TRACK_LIMIT
-        assert pt.call_count == api.PLAYLISTS_PER_REQUEST and not genre.called
+        # lift also reads 1 match playlist (may be a cache hit: same playlists here)
+        assert pt.call_count >= api.PLAYLISTS_PER_REQUEST and not genre.called
         assert len({t["id"] for t in tracks}) == len(tracks)
 
     def test_playlist_failure_falls_back_to_genre_search(self):
@@ -351,3 +352,37 @@ class TestMix:
         mixed = api._mix(one_artist + others, limit=5)
         assert sum(t["artist"] == "Same" for t in mixed) == 2  # 3 others fill the rest first
         assert len(api._mix(one_artist, limit=5)) == 5  # short list: tops up past the cap
+
+
+class TestLiftJourney:
+    def test_lift_opens_with_matching_songs_then_lifts(self):
+        from src.spotify_client import get_playlist_queries
+
+        match_qs = set(get_playlist_queries("sad", "match"))
+
+        def search(q):
+            return [{"id": "match-pl" if q in match_qs else "lift-pl", "total": 50}]
+
+        def page(pid, off, lim):
+            return [_t(f"{pid}-{i}", artist=f"{pid} artist {i}") for i in range(50)]
+
+        with (
+            patch.object(api, "search_playlists_cc", side_effect=search),
+            patch.object(api, "playlist_tracks_cc", side_effect=page),
+        ):
+            tracks = client.get("/tracks", params={"mood": "sad", "mode": "lift"}).json()["tracks"]
+        n = api.LIFT_OPENING
+        assert len(tracks) == api.TRACK_LIMIT
+        assert all(t["id"].startswith("pmatch-pl") for t in tracks[:n])
+        assert all(t["id"].startswith("plift-pl") for t in tracks[n:])
+
+    def test_lift_without_matching_pool_is_all_lift(self):
+        def search(q):
+            return [{"id": "lift-pl", "total": 50}] if q in api.get_playlist_queries("sad", "lift") else []
+
+        with (
+            patch.object(api, "search_playlists_cc", side_effect=search),
+            patch.object(api, "playlist_tracks_cc", return_value=[_t(i, artist=f"A{i}") for i in range(50)]),
+        ):
+            tracks = client.get("/tracks", params={"mood": "sad", "mode": "lift"}).json()["tracks"]
+        assert len(tracks) == api.TRACK_LIMIT

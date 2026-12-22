@@ -70,6 +70,9 @@ PLAYLIST_QUERIES_PER_REQUEST = 2
 PLAYLISTS_PER_REQUEST = 3
 PLAYLIST_PAGE = 50
 MAX_PER_ARTIST = 2
+# Lift starts where the listener is (iso principle): a few mood-matching songs
+# first, then the uplifting ones.
+LIFT_OPENING = 4
 # Each playlist stage (search, then pages) waits at most this long and keeps
 # whatever answered: one slow Spotify call can't sink the whole request.
 PLAYLIST_STAGE_S = float(os.getenv("PLAYLIST_STAGE_S", "2"))
@@ -182,24 +185,37 @@ def _gather(fn, items) -> list:
     return results
 
 
-def _playlist_tracks(emotion: str, mode: str) -> list[dict]:
-    """Tracks pooled from a few human-made mood playlists, fetched in parallel."""
-    queries = get_playlist_queries(emotion, mode)
-    if not queries:
-        return []
-    picked = random.sample(queries, min(PLAYLIST_QUERIES_PER_REQUEST, len(queries)))
-    found = _gather(lambda q: _cached(("playlists", q), lambda: search_playlists_cc(q)), picked)
-    playlists = list({p["id"]: p for group in found for p in group}.values())
-    if not playlists:
-        return []
+def _playlist_tracks(emotion: str, wants: dict[str, int]) -> dict[str, list[dict]]:
+    """Tracks pooled from human-made mood playlists, per mode.
 
-    def page(p):
+    `wants` maps mode -> how many playlists to read for it. All modes share
+    the same two parallel stages (search, then pages), so asking for match +
+    lift together costs no extra round trip.
+    """
+    picked = []
+    for mode in wants:
+        queries = get_playlist_queries(emotion, mode)
+        picked += [(mode, q) for q in random.sample(queries, min(PLAYLIST_QUERIES_PER_REQUEST, len(queries)))]
+    found = _gather(lambda mq: (mq[0], _cached(("playlists", mq[1]), lambda: search_playlists_cc(mq[1]))), picked)
+    playlists: dict[str, dict] = {mode: {} for mode in wants}
+    for mode, group in found:
+        playlists[mode].update({p["id"]: p for p in group})
+
+    def page(job):
+        mode, p = job
         # Random page of the playlist (pages on a fixed grid so they cache).
         offset = random.choice(range(0, max(p["total"] - PLAYLIST_PAGE, 0) + 1, PLAYLIST_PAGE))
-        return _cached(("playlist", p["id"], offset), lambda: playlist_tracks_cc(p["id"], offset, PLAYLIST_PAGE))
+        return mode, _cached(("playlist", p["id"], offset), lambda: playlist_tracks_cc(p["id"], offset, PLAYLIST_PAGE))
 
-    chosen = random.sample(playlists, min(PLAYLISTS_PER_REQUEST, len(playlists)))
-    return [t for tracks in _gather(page, chosen) for t in tracks]
+    jobs = [
+        (mode, p)
+        for mode, n in wants.items()
+        for p in random.sample(list(playlists[mode].values()), min(n, len(playlists[mode])))
+    ]
+    out: dict[str, list[dict]] = {mode: [] for mode in wants}
+    for mode, tracks in _gather(page, jobs) if jobs else []:
+        out[mode] += tracks
+    return out
 
 
 def _mix(tracks: list[dict], limit: int = TRACK_LIMIT) -> list[dict]:
@@ -245,14 +261,23 @@ def _enrich(emotion: str, mode: str = "match") -> tuple[str, list[dict]]:
         return tracks
 
     def fetch():
+        wants = {mode: PLAYLISTS_PER_REQUEST}
+        if mode == "lift":
+            wants["match"] = 1  # one playlist is plenty for the opening songs
         try:
-            tracks = clean(_playlist_tracks(emotion, mode))
+            pools = _playlist_tracks(emotion, wants)
         except Exception as e:  # playlist access can be revoked by Spotify; genre search still works
             log.warning("Playlist lookup failed (%s); using genre search", e)
-            tracks = []
+            pools = {}
+        tracks = clean(pools.get(mode, []))
         if len(tracks) < MIN_TRACKS:
             tracks += genre_tracks()
-        return _mix(tracks)
+        tracks = _mix(tracks)
+        if mode == "lift":
+            opening = _mix(clean(pools.get("match", [])), LIFT_OPENING)
+            ids = {t["id"] for t in opening}
+            tracks = opening + [t for t in tracks if t["id"] not in ids][: TRACK_LIMIT - len(opening)]
+        return tracks
 
     try:
         return query, _spotify_pool.submit(fetch).result(timeout=SPOTIFY_BUDGET_S)
@@ -283,7 +308,9 @@ def _to_response(result: dict, mode: str = "match") -> PredictResponse:
 
 def _warm_spotify():
     try:
-        get_client_credentials_sp().auth_manager.get_access_token(as_dict=False)
+        sp = get_client_credentials_sp()
+        sp.auth_manager.get_access_token(as_dict=False)
+        sp.search(q="warm up", type="track", limit=1)  # opens the api.spotify.com connection too
     except Exception as e:
         log.warning("Spotify warm-up failed (%s); first request will fetch the token", e)
 
@@ -293,7 +320,8 @@ async def lifespan(app: FastAPI):
     _load_speech()
     _load_text()
     log.info("Models preloaded")
-    # Fetch the Spotify token now (~3 s cold) so the first visitor doesn't wait on it.
+    # Fetch the Spotify token and open a connection now (cold calls take seconds)
+    # so the first visitor doesn't wait on it.
     threading.Thread(target=_warm_spotify, daemon=True).start()
     yield
 

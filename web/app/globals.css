@@ -957,6 +957,13 @@ button[aria-disabled="true"] {
   min-height: 44px;
 }
 
+/* "Show more" under the track list */
+.more {
+  display: flex;
+  min-height: 44px;
+  margin: 12px auto 0;
+}
+
 /* About (pre-result) ----------------------------------------------- */
 .about {
   max-width: 1000px;

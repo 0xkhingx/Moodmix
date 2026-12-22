@@ -56,6 +56,7 @@ const API_URL =
 
 // The speech model scores ~2.5s windows; a few seconds is plenty.
 const MAX_RECORD_SECONDS = 8;
+const TRACKS_STEP = 10;
 // After this long, assume the backend is cold-starting and say so.
 const SLOW_REQUEST_MS = 5000;
 const REQUEST_TIMEOUT_MS = 90000;
@@ -230,6 +231,9 @@ export default function Home() {
   const [activeTrack, setActiveTrack] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("match");
   const [tracksLoading, setTracksLoading] = useState(false);
+  // The API returns up to 30 tracks; show them 10 at a time on small screens.
+  const [shownTracks, setShownTracks] = useState(TRACKS_STEP);
+  useEffect(() => setShownTracks(TRACKS_STEP), [result?.tracks]);
   const [shareText, setShareText] = useState(false);
   const [lastText, setLastText] = useState("");
   const [history, setHistory] = useState<HistoryEntry[]>([]);
@@ -966,7 +970,7 @@ export default function Home() {
                   </div>
                   {hasTracks && (
                     <ul className="track-list">
-                      {result.tracks.map((t) => (
+                      {result.tracks.slice(0, shownTracks).map((t) => (
                         <li key={t.id}>
                           <button
                             type="button"
@@ -997,6 +1001,15 @@ export default function Home() {
                         </li>
                       ))}
                     </ul>
+                  )}
+                  {hasTracks && result.tracks.length > shownTracks && (
+                    <button
+                      type="button"
+                      className="glass-btn more"
+                      onClick={() => setShownTracks((n) => n + TRACKS_STEP)}
+                    >
+                      Show more ({result.tracks.length - shownTracks})
+                    </button>
                   )}
                 </div>
               )}
