@@ -84,6 +84,13 @@ def get_track_queries(mood_label, mode="match"):
     return [query] if query else []
 
 
+def get_playlist_queries(mood_label, mode="match"):
+    """Playlist searches for a mood ("heartbreak songs"). Human-curated mood
+    playlists match the feeling far better than genre filters do."""
+    data = MOOD_MAP.get(mood_label) or {}
+    return list(data.get("lift_playlists" if mode == "lift" else "playlists") or [])
+
+
 def get_mood_info(mood_label):
     return MOOD_MAP.get(mood_label)
 
@@ -133,22 +140,65 @@ def get_user_info(sp):
         "images": user.get("images", []),
     }
 
+def _track_dict(track):
+    return {
+        "id": track["id"],
+        "name": track["name"],
+        "artist": ", ".join(a["name"] for a in track["artists"]),
+        "album": track["album"]["name"],
+        "album_image": track["album"]["images"][0]["url"] if track["album"].get("images") else None,
+        "preview_url": track.get("preview_url"),
+        "uri": track["uri"],
+        "external_url": track["external_urls"]["spotify"],
+        "explicit": bool(track.get("explicit", False)),
+    }
+
+
 def search_tracks(sp, query, limit=10, offset=0, market=None):
     market = market or os.getenv("SPOTIFY_MARKET", "US")
     results = sp.search(q=query, type="track", limit=limit, offset=offset, market=market)
+    return [_track_dict(t) for t in results["tracks"]["items"] if t]
+
+
+MIN_PLAYLIST_SIZE = 30  # tiny playlists are usually personal mixes, not mood lists
+# Mood searches also surface sleep/kids/study filler and sped-up edits; skip those.
+# Edits and cover/tribute acts, matched against "title artist".
+_EDITS = ("slowed", "sped up", "nightcore", "8d audio", "tribute", "karaoke", "made famous")
+_FILLER_PLAYLISTS = _EDITS + ("baby", "babies", "kids", "lullab", "sleep", "christmas", "xmas",
+                              "study", "lofi", "lo-fi", "white noise", "meditation")
+
+
+def _is_filler(name, words=_FILLER_PLAYLISTS):
+    name = (name or "").lower()
+    return any(w in name for w in words)
+
+
+def search_playlists_cc(query, market=None):
+    """[{id, total}] for playlists matching a mood search (max 10: dev-mode cap)."""
+    market = market or os.getenv("SPOTIFY_MARKET", "US")
+    res = get_client_credentials_sp().search(q=query, type="playlist", limit=10, market=market)
+    out = []
+    for p in res["playlists"]["items"]:
+        # Spotify renamed the playlist "tracks" field to "items"; accept both.
+        total = ((p or {}).get("items") or (p or {}).get("tracks") or {}).get("total", 0)
+        if p and total >= MIN_PLAYLIST_SIZE and not _is_filler(p.get("name")):
+            out.append({"id": p["id"], "total": total})
+    return out
+
+
+def playlist_tracks_cc(playlist_id, offset=0, limit=50, market=None):
+    """One page of a playlist's tracks. /items works for client credentials; /tracks is 403."""
+    market = market or os.getenv("SPOTIFY_MARKET", "US")
+    page = get_client_credentials_sp()._get(
+        f"playlists/{playlist_id}/items", limit=limit, offset=offset, market=market
+    )
     tracks = []
-    for track in results["tracks"]["items"]:
-        tracks.append({
-            "id": track["id"],
-            "name": track["name"],
-            "artist": ", ".join(a["name"] for a in track["artists"]),
-            "album": track["album"]["name"],
-            "album_image": track["album"]["images"][0]["url"] if track["album"]["images"] else None,
-            "preview_url": track.get("preview_url"),
-            "uri": track["uri"],
-            "external_url": track["external_urls"]["spotify"],
-            "explicit": bool(track.get("explicit", False)),
-        })
+    for it in page.get("items", []):
+        t = it.get("item") or it.get("track")
+        if t and t.get("type", "track") == "track" and t.get("id") and not it.get("is_local") and not _is_filler(
+            f'{t.get("name")} {" ".join(a["name"] for a in t.get("artists", []))}', _EDITS
+        ):
+            tracks.append(_track_dict(t))
     return tracks
 
 def create_playlist(sp, user_id, name, description, track_uris):

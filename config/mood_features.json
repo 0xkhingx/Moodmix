@@ -12,6 +12,17 @@
     "lift_genres": [
       "dance pop",
       "pop"
+    ],
+    "playlists": [
+      "happy songs",
+      "feel good hits",
+      "good vibes",
+      "happy hits"
+    ],
+    "lift_playlists": [
+      "party anthems",
+      "feel good dance",
+      "summer hits"
     ]
   },
   "sad": {
@@ -28,6 +39,18 @@
       "soul",
       "pop",
       "reggae"
+    ],
+    "playlists": [
+      "sad songs",
+      "heartbreak songs",
+      "sad indie",
+      "crying songs"
+    ],
+    "lift_playlists": [
+      "uplifting songs",
+      "hopeful songs",
+      "feel better songs",
+      "healing songs"
     ]
   },
   "angry": {
@@ -43,6 +66,18 @@
       "jazz",
       "folk",
       "soul"
+    ],
+    "playlists": [
+      "rage songs",
+      "angry songs",
+      "aggressive rock",
+      "angry workout"
+    ],
+    "lift_playlists": [
+      "calm down songs",
+      "chill vibes",
+      "relaxing acoustic",
+      "peaceful songs"
     ]
   },
   "calm": {
@@ -59,6 +94,18 @@
       "dance pop",
       "pop",
       "reggae"
+    ],
+    "playlists": [
+      "chill vibes",
+      "calm songs",
+      "relaxing acoustic",
+      "chill acoustic"
+    ],
+    "lift_playlists": [
+      "good vibes",
+      "upbeat songs",
+      "morning energy",
+      "feel good hits"
     ]
   },
   "fearful": {
@@ -74,6 +121,18 @@
       "indie folk",
       "jazz",
       "soul"
+    ],
+    "playlists": [
+      "dark moody songs",
+      "anxiety songs",
+      "dark ambient",
+      "eerie songs"
+    ],
+    "lift_playlists": [
+      "comfort songs",
+      "songs that feel like a hug",
+      "calm acoustic",
+      "feel better songs"
     ]
   },
   "surprised": {
@@ -89,6 +148,17 @@
     "lift_genres": [
       "pop",
       "dance pop"
+    ],
+    "playlists": [
+      "energetic songs",
+      "hype songs",
+      "dance hits",
+      "upbeat songs"
+    ],
+    "lift_playlists": [
+      "fun upbeat songs",
+      "party hits",
+      "feel good dance"
     ]
   },
   "disgusted": {
@@ -105,6 +175,18 @@
       "indie folk",
       "soul",
       "pop"
+    ],
+    "playlists": [
+      "grunge",
+      "angsty songs",
+      "industrial rock",
+      "punk rage"
+    ],
+    "lift_playlists": [
+      "feel good indie",
+      "indie hits",
+      "uplifting songs",
+      "good vibes"
     ]
   }
 }

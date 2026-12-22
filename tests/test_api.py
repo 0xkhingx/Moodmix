@@ -289,9 +289,9 @@ class TestProdHardening:
 
 class TestExplicitFilter:
     def test_explicit_tracks_are_filtered_and_list_topped_up(self):
-        page1 = [dict(FAKE_TRACKS[0], id=f"e{i}", explicit=True) for i in range(7)] + \
-                [dict(FAKE_TRACKS[0], id=f"c{i}", explicit=False) for i in range(3)]
-        page2 = [dict(FAKE_TRACKS[0], id=f"d{i}", explicit=False) for i in range(10)]
+        page1 = [dict(FAKE_TRACKS[0], id=f"e{i}", name=f"e{i}", explicit=True) for i in range(7)] + \
+                [dict(FAKE_TRACKS[0], id=f"c{i}", name=f"c{i}", explicit=False) for i in range(3)]
+        page2 = [dict(FAKE_TRACKS[0], id=f"d{i}", name=f"d{i}", explicit=False) for i in range(10)]
 
         def fake(query, limit=10, offset=0, market=None):
             return page1 if offset == 0 else page2
@@ -300,4 +300,54 @@ class TestExplicitFilter:
             r = client.get("/tracks", params={"mood": "happy"})
         tracks = r.json()["tracks"]
         assert tracks and not any(t["explicit"] for t in tracks)
-        assert len(tracks) == 10  # 3 clean from page 1 + 7 from page 2
+        assert len(tracks) == 13  # 3 clean from page 1 + 10 from page 2
+
+
+def _t(i, artist="A", **kw):
+    return dict(FAKE_TRACKS[0], id=f"p{i}", name=f"Song {i}", artist=artist, uri=f"spotify:track:p{i}", **kw)
+
+
+class TestPlaylistTracks:
+    def test_pools_playlists_and_returns_up_to_track_limit(self):
+        pages = {f"pl{n}": [_t(f"{n}-{i}", artist=f"Artist {n}-{i}") for i in range(50)] for n in range(3)}
+        with (
+            patch.object(api, "search_playlists_cc", return_value=[{"id": k, "total": 50} for k in pages]),
+            patch.object(api, "playlist_tracks_cc", side_effect=lambda pid, off, lim: pages[pid]) as pt,
+            patch.object(api, "search_tracks_cc") as genre,
+        ):
+            r = client.get("/tracks", params={"mood": "sad", "mode": "lift"})
+        tracks = r.json()["tracks"]
+        assert len(tracks) == api.TRACK_LIMIT
+        assert pt.call_count == api.PLAYLISTS_PER_REQUEST and not genre.called
+        assert len({t["id"] for t in tracks}) == len(tracks)
+
+    def test_playlist_failure_falls_back_to_genre_search(self):
+        with (
+            patch.object(api, "search_playlists_cc", side_effect=Exception("403")),
+            patch.object(api, "search_tracks_cc", return_value=FAKE_TRACKS * 1) as genre,
+        ):
+            r = client.get("/tracks", params={"mood": "happy"})
+        assert r.status_code == 200 and r.json()["tracks"] and genre.called
+
+    def test_explicit_playlist_tracks_are_filtered(self):
+        page = [_t(i, artist=f"X{i}", explicit=bool(i % 2)) for i in range(40)]
+        with (
+            patch.object(api, "search_playlists_cc", return_value=[{"id": "pl", "total": 40}]),
+            patch.object(api, "playlist_tracks_cc", return_value=page),
+        ):
+            tracks = client.get("/tracks", params={"mood": "calm"}).json()["tracks"]
+        assert len(tracks) == 20 and not any(t["explicit"] for t in tracks)
+
+
+class TestMix:
+    def test_dedupes_same_song_on_other_releases(self):
+        a = _t(1, artist="Adele")
+        b = dict(a, id="other-release")
+        assert len(api._mix([a, b])) == 1
+
+    def test_caps_tracks_per_artist_then_tops_up(self):
+        one_artist = [_t(i, artist="Same") for i in range(5)]
+        others = [_t(10 + i, artist=f"O{i}") for i in range(3)]
+        mixed = api._mix(one_artist + others, limit=5)
+        assert sum(t["artist"] == "Same" for t in mixed) == 2  # 3 others fill the rest first
+        assert len(api._mix(one_artist, limit=5)) == 5  # short list: tops up past the cap

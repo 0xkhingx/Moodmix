@@ -78,3 +78,22 @@ class TestTrackQueries:
         from src.spotify_client import get_track_queries
 
         assert get_track_queries("bogus") == []
+
+
+class TestPlaylistQueries:
+    def test_every_mood_has_distinct_match_and_lift_playlist_searches(self):
+        from src.spotify_client import get_playlist_queries
+
+        for mood in EMOTIONS:
+            match, lift = get_playlist_queries(mood, "match"), get_playlist_queries(mood, "lift")
+            assert match and lift and set(match) != set(lift)
+
+
+class TestFiller:
+    def test_playlist_filler_vs_real_song_titles(self):
+        from src.spotify_client import _EDITS, _is_filler
+
+        assert _is_filler("Sleep Music for Babies") and _is_filler("Cozy Christmas lofi")
+        assert not _is_filler("Sleep on the Floor", _EDITS)  # a real song title stays
+        assert _is_filler("Someone You Loved (slowed + reverb)", _EDITS)
+        assert _is_filler("Set Fire to the Rain Guitar Tribute Players", _EDITS)

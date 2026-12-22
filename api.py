@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 from collections import defaultdict, deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -40,9 +40,13 @@ from src.features import load_audio  # noqa: E402
 from src.predict import _load_speech, _load_text, predict  # noqa: E402
 from src.spotify_client import (  # noqa: E402
     EMOTIONS,
+    get_client_credentials_sp,
     get_mood_info,
     get_search_query,
+    get_playlist_queries,
     get_track_queries,
+    playlist_tracks_cc,
+    search_playlists_cc,
     search_tracks_cc,
 )
 
@@ -58,9 +62,17 @@ MIN_AUDIO_SECONDS = 0.5
 SILENCE_PEAK = 1e-3
 SR = 16000
 
-TRACK_LIMIT = 10
+TRACK_LIMIT = 30  # tracks returned per mood
+SEARCH_PAGE = 10  # Spotify's per-page cap for track search in development mode
 # Spotify search pages to rotate through so repeat visits get variety.
 TRACK_OFFSETS = (0, 10, 20, 30)
+PLAYLIST_QUERIES_PER_REQUEST = 2
+PLAYLISTS_PER_REQUEST = 3
+PLAYLIST_PAGE = 50
+MAX_PER_ARTIST = 2
+# Each playlist stage (search, then pages) waits at most this long and keeps
+# whatever answered: one slow Spotify call can't sink the whole request.
+PLAYLIST_STAGE_S = float(os.getenv("PLAYLIST_STAGE_S", "2"))
 TRACK_CACHE_TTL = int(os.getenv("TRACK_CACHE_TTL", "3600"))
 # Max seconds a prediction waits on Spotify. Past this the mood is returned
 # with tracks=[] and the client fetches tracks via GET /tracks.
@@ -69,6 +81,9 @@ SPOTIFY_BUDGET_S = float(os.getenv("SPOTIFY_BUDGET_S", "6"))
 ALLOW_EXPLICIT = os.getenv("ALLOW_EXPLICIT", "0") == "1"
 MIN_TRACKS = 6
 _spotify_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="spotify")
+# Parallel playlist searches / page fetches inside one request (separate pool:
+# these are submitted from _spotify_pool workers, so sharing it could deadlock).
+_fanout_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="spotify-fanout")
 
 RATE_LIMIT_PER_MIN = int(os.getenv("RATE_LIMIT_PER_MIN", "30"))
 
@@ -130,45 +145,114 @@ TracksResponse.model_rebuild()
 # --------------------------------------------------------------------------
 # Spotify track cache: 7 moods x a few offsets, so cache aggressively.
 # --------------------------------------------------------------------------
-_track_cache: dict[tuple[str, int], tuple[float, list[dict]]] = {}
+_track_cache: dict[tuple, tuple[float, list[dict]]] = {}
 _track_cache_lock = threading.Lock()
 
 
-def _cached_search(query: str, offset: int) -> list[dict]:
-    key = (query, offset)
+def _cached(key: tuple, fetch) -> list[dict]:
+    """TTL cache for Spotify lookups; empty results are not cached."""
     now = time.monotonic()
     with _track_cache_lock:
         hit = _track_cache.get(key)
         if hit and now - hit[0] < TRACK_CACHE_TTL:
             return hit[1]
-    tracks = search_tracks_cc(query, limit=TRACK_LIMIT, offset=offset)
-    if tracks:
+    result = fetch()
+    if result:
         with _track_cache_lock:
-            _track_cache[key] = (now, tracks)
-    return tracks
+            _track_cache[key] = (now, result)
+    return result
+
+
+def _cached_search(query: str, offset: int) -> list[dict]:
+    return _cached((query, offset), lambda: search_tracks_cc(query, limit=SEARCH_PAGE, offset=offset))
+
+
+def _gather(fn, items) -> list:
+    """Run fn over items in parallel; return the results that finish within PLAYLIST_STAGE_S."""
+    futures = [_fanout_pool.submit(fn, i) for i in items]
+    done, _ = wait(futures, timeout=PLAYLIST_STAGE_S)
+    results = []
+    for f in done:
+        if f.exception():
+            log.info("Spotify playlist call failed: %s", f.exception())
+        else:
+            results.append(f.result())
+    if not results and done:
+        raise next(iter(done)).exception()  # every call failed: let the caller fall back
+    return results
+
+
+def _playlist_tracks(emotion: str, mode: str) -> list[dict]:
+    """Tracks pooled from a few human-made mood playlists, fetched in parallel."""
+    queries = get_playlist_queries(emotion, mode)
+    if not queries:
+        return []
+    picked = random.sample(queries, min(PLAYLIST_QUERIES_PER_REQUEST, len(queries)))
+    found = _gather(lambda q: _cached(("playlists", q), lambda: search_playlists_cc(q)), picked)
+    playlists = list({p["id"]: p for group in found for p in group}.values())
+    if not playlists:
+        return []
+
+    def page(p):
+        # Random page of the playlist (pages on a fixed grid so they cache).
+        offset = random.choice(range(0, max(p["total"] - PLAYLIST_PAGE, 0) + 1, PLAYLIST_PAGE))
+        return _cached(("playlist", p["id"], offset), lambda: playlist_tracks_cc(p["id"], offset, PLAYLIST_PAGE))
+
+    chosen = random.sample(playlists, min(PLAYLISTS_PER_REQUEST, len(playlists)))
+    return [t for tracks in _gather(page, chosen) for t in tracks]
+
+
+def _mix(tracks: list[dict], limit: int = TRACK_LIMIT) -> list[dict]:
+    """Shuffle, drop duplicates (same id, or same song on another release) and
+    keep at most MAX_PER_ARTIST per artist, topping up from the rest if short."""
+    tracks = tracks[:]
+    random.shuffle(tracks)
+    seen, unique = set(), []
+    for t in tracks:
+        song = (t["name"].lower(), t["artist"].split(",")[0].lower())
+        if t["id"] not in seen and song not in seen:
+            seen.update((t["id"], song))
+            unique.append(t)
+    per_artist: dict[str, int] = {}
+    picked, rest = [], []
+    for t in unique:
+        a = t["artist"].split(",")[0].lower()
+        per_artist[a] = per_artist.get(a, 0) + 1
+        (picked if per_artist[a] <= MAX_PER_ARTIST else rest).append(t)
+    return (picked + rest)[:limit]
 
 
 def _enrich(emotion: str, mode: str = "match") -> tuple[str, list[dict]]:
     """Return (human-readable query for the Spotify search link, tracks)."""
     query = get_search_query(emotion, mode) or ""
     track_queries = get_track_queries(emotion, mode)
-    if not track_queries:
-        return query, []
-    tq = random.choice(track_queries)
-    offset = random.choice(TRACK_OFFSETS)
 
     def clean(tracks):
         return tracks if ALLOW_EXPLICIT else [t for t in tracks if not t.get("explicit")]
 
-    def fetch():
+    def genre_tracks():
+        if not track_queries:
+            return []
+        tq = random.choice(track_queries)
+        offset = random.choice(TRACK_OFFSETS)
         tracks = clean(_cached_search(tq, offset) or _cached_search(tq, 0))
         # Spotify returns at most 10 per page here; top up from the next page
         # when filtering left the list short.
         if len(tracks) < MIN_TRACKS:
             seen = {t["id"] for t in tracks}
-            more = clean(_cached_search(tq, (offset + TRACK_LIMIT) % 50))
+            more = clean(_cached_search(tq, (offset + SEARCH_PAGE) % 50))
             tracks += [t for t in more if t["id"] not in seen]
-        return tracks[:TRACK_LIMIT]
+        return tracks
+
+    def fetch():
+        try:
+            tracks = clean(_playlist_tracks(emotion, mode))
+        except Exception as e:  # playlist access can be revoked by Spotify; genre search still works
+            log.warning("Playlist lookup failed (%s); using genre search", e)
+            tracks = []
+        if len(tracks) < MIN_TRACKS:
+            tracks += genre_tracks()
+        return _mix(tracks)
 
     try:
         return query, _spotify_pool.submit(fetch).result(timeout=SPOTIFY_BUDGET_S)
@@ -197,11 +281,20 @@ def _to_response(result: dict, mode: str = "match") -> PredictResponse:
     )
 
 
+def _warm_spotify():
+    try:
+        get_client_credentials_sp().auth_manager.get_access_token(as_dict=False)
+    except Exception as e:
+        log.warning("Spotify warm-up failed (%s); first request will fetch the token", e)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _load_speech()
     _load_text()
     log.info("Models preloaded")
+    # Fetch the Spotify token now (~3 s cold) so the first visitor doesn't wait on it.
+    threading.Thread(target=_warm_spotify, daemon=True).start()
     yield
 
 
