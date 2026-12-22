@@ -386,3 +386,51 @@ class TestLiftJourney:
         ):
             tracks = client.get("/tracks", params={"mood": "sad", "mode": "lift"}).json()["tracks"]
         assert len(tracks) == api.TRACK_LIMIT
+
+
+class TestAbuseGuards:
+    def test_spoofed_forwarded_for_does_not_bypass_rate_limit(self):
+        with patch.object(api, "RATE_LIMIT_PER_MIN", 2), patch.object(api, "search_tracks_cc", return_value=[]):
+            codes = [
+                client.post("/predict/text", json={"text": "hi there"},
+                            headers={"X-Forwarded-For": f"6.6.6.{i}, 203.0.113.7"}).status_code
+                for i in range(3)
+            ]
+        assert codes == [200, 200, 429]  # same real client (right-most hop) each time
+
+    def test_tracks_endpoint_is_rate_limited(self):
+        with patch.object(api, "RATE_LIMIT_PER_MIN", 1), patch.object(api, "search_tracks_cc", return_value=[]):
+            codes = [client.get("/tracks", params={"mood": "sad"}).status_code for _ in range(2)]
+        assert codes == [200, 429]
+
+    def test_oversized_body_rejected_before_upload_is_read(self):
+        r = client.post("/predict/speech", content=b"x", headers={"content-length": str(50 * 1024 * 1024)})
+        assert r.status_code == 413
+
+    def test_track_cache_is_bounded(self):
+        with patch.object(api, "TRACK_CACHE_MAX", 5):
+            for i in range(20):
+                api._cached(("k", i), lambda: [1])
+        assert len(api._track_cache) == 5
+        assert ("k", 19) in api._track_cache  # newest kept
+
+
+class TestLiftDedupe:
+    def test_opening_song_not_repeated_from_another_release(self):
+        from src.spotify_client import get_playlist_queries
+
+        match_qs = set(get_playlist_queries("sad", "match"))
+        shared = _t("shared", artist="Adele")
+
+        def page(pid, off, lim):
+            if pid == "match-pl":
+                return [shared]
+            return [dict(shared, id="shared-single")] + [_t(f"l{i}", artist=f"L{i}") for i in range(40)]
+
+        with (
+            patch.object(api, "search_playlists_cc",
+                         side_effect=lambda q: [{"id": "match-pl" if q in match_qs else "lift-pl", "total": 50}]),
+            patch.object(api, "playlist_tracks_cc", side_effect=page),
+        ):
+            tracks = client.get("/tracks", params={"mood": "sad", "mode": "lift"}).json()["tracks"]
+        assert sum(t["name"] == shared["name"] for t in tracks) == 1

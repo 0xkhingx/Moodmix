@@ -21,7 +21,8 @@ Secrets / env:
 | `FEEDBACK_DB` | recommended | Path on a **persistent volume** (default lives in the container and is lost on redeploy) |
 | `FEEDBACK_EXPORT_TOKEN` | optional | Enables `GET /feedback/export` with a Bearer token |
 | `ALLOW_EXPLICIT` | no | `1` to allow explicit tracks (filtered out by default) |
-| `RATE_LIMIT_PER_MIN` | no | Per-IP limit on `/predict` + `/feedback` (default 30) |
+| `RATE_LIMIT_PER_MIN` | no | Per-IP limit on `/predict`, `/feedback` and `/tracks` (default 30) |
+| `TRUSTED_PROXY_HOPS` | no | Proxies in front of the API (default 1). The client IP is read this many entries from the right of `X-Forwarded-For`, so callers can't fake it. If every visitor seems to share one limit, raise it to 2 |
 | `ENABLE_DOCS` | no | Leave **unset** in production (`/docs` and `/openapi.json` are off) |
 
 Check: `GET /health` → `{"status":"ok","speech_model_loaded":true,"text_model_loaded":true}` (503 if a model failed to load).

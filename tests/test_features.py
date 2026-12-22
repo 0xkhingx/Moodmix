@@ -44,3 +44,28 @@ def test_load_audio_matches(tmp_path):
     path = tmp_path / "x.wav"
     sf.write(path, stereo, 44100)
     np.testing.assert_allclose(F.load_audio(path), librosa.load(path, sr=F.SR)[0], atol=1e-5)
+
+
+def test_long_upload_is_capped(tmp_path):
+    import soundfile as sf
+
+    path = tmp_path / "long.wav"
+    sf.write(path, np.zeros(F.SR * (F.MAX_DECODE_SECONDS + 20), np.float32), F.SR)
+    assert F.load_audio(path).size == F.SR * F.MAX_DECODE_SECONDS
+
+
+def test_browser_webm_decodes_via_ffmpeg(tmp_path):
+    """Chrome uploads webm/opus, which soundfile can't read: the ffmpeg path must work."""
+    import shutil
+    import subprocess
+
+    import soundfile as sf
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    wav, webm = tmp_path / "a.wav", tmp_path / "a.webm"
+    sf.write(wav, SIGNAL, F.SR)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(wav), "-c:a", "libopus", str(webm)], check=True)
+    y = F.load_audio(webm)
+    assert y.dtype == np.float32 and abs(y.size - SIGNAL.size) < F.SR * 0.1
+    assert np.corrcoef(y[: SIGNAL.size // 2], SIGNAL[: SIGNAL.size // 2])[0, 1] > 0.9

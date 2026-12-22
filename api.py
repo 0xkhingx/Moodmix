@@ -77,6 +77,7 @@ LIFT_OPENING = 4
 # whatever answered: one slow Spotify call can't sink the whole request.
 PLAYLIST_STAGE_S = float(os.getenv("PLAYLIST_STAGE_S", "2"))
 TRACK_CACHE_TTL = int(os.getenv("TRACK_CACHE_TTL", "3600"))
+TRACK_CACHE_MAX = 500  # entries (~50 tracks each, ~40 KB): caps the cache near 20 MB
 # Max seconds a prediction waits on Spotify. Past this the mood is returned
 # with tracks=[] and the client fetches tracks via GET /tracks.
 SPOTIFY_BUDGET_S = float(os.getenv("SPOTIFY_BUDGET_S", "6"))
@@ -163,6 +164,11 @@ def _cached(key: tuple, fetch) -> list[dict]:
     if result:
         with _track_cache_lock:
             _track_cache[key] = (now, result)
+            if len(_track_cache) > TRACK_CACHE_MAX:  # drop expired, then oldest
+                for k in [k for k, (t, _) in _track_cache.items() if now - t >= TRACK_CACHE_TTL]:
+                    del _track_cache[k]
+                for k in sorted(_track_cache, key=lambda k: _track_cache[k][0])[: len(_track_cache) - TRACK_CACHE_MAX]:
+                    del _track_cache[k]
     return result
 
 
@@ -218,6 +224,11 @@ def _playlist_tracks(emotion: str, wants: dict[str, int]) -> dict[str, list[dict
     return out
 
 
+def _song(t: dict) -> tuple[str, str]:
+    """Same song on another release (single vs album) has a different id."""
+    return t["name"].lower(), t["artist"].split(",")[0].lower()
+
+
 def _mix(tracks: list[dict], limit: int = TRACK_LIMIT) -> list[dict]:
     """Shuffle, drop duplicates (same id, or same song on another release) and
     keep at most MAX_PER_ARTIST per artist, topping up from the rest if short."""
@@ -225,7 +236,7 @@ def _mix(tracks: list[dict], limit: int = TRACK_LIMIT) -> list[dict]:
     random.shuffle(tracks)
     seen, unique = set(), []
     for t in tracks:
-        song = (t["name"].lower(), t["artist"].split(",")[0].lower())
+        song = _song(t)
         if t["id"] not in seen and song not in seen:
             seen.update((t["id"], song))
             unique.append(t)
@@ -275,8 +286,9 @@ def _enrich(emotion: str, mode: str = "match") -> tuple[str, list[dict]]:
         tracks = _mix(tracks)
         if mode == "lift":
             opening = _mix(clean(pools.get("match", [])), LIFT_OPENING)
-            ids = {t["id"] for t in opening}
-            tracks = opening + [t for t in tracks if t["id"] not in ids][: TRACK_LIMIT - len(opening)]
+            taken = {t["id"] for t in opening} | {_song(t) for t in opening}
+            rest = [t for t in tracks if t["id"] not in taken and _song(t) not in taken]
+            tracks = opening + rest[: TRACK_LIMIT - len(opening)]
         return tracks
 
     try:
@@ -366,10 +378,15 @@ _hits: dict[str, deque] = defaultdict(deque)
 _hits_lock = threading.Lock()
 
 
+# Proxies append to X-Forwarded-For, so only the right end is trustworthy: the
+# left end is whatever the caller sent. 1 = one proxy (Render, Beep, PXXL).
+TRUSTED_PROXY_HOPS = int(os.getenv("TRUSTED_PROXY_HOPS", "1"))
+
+
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for")
-    if fwd:
-        return fwd.split(",")[0].strip()
+    hops = [h.strip() for h in request.headers.get("x-forwarded-for", "").split(",") if h.strip()]
+    if hops and TRUSTED_PROXY_HOPS > 0:
+        return hops[-min(TRUSTED_PROXY_HOPS, len(hops))]
     return request.client.host if request.client else "unknown"
 
 
@@ -393,7 +410,13 @@ def _rate_limited(ip: str) -> bool:
 @app.middleware("http")
 async def log_and_limit(request: Request, call_next):
     start = time.perf_counter()
-    if request.method == "POST" and request.url.path.startswith(("/predict", "/feedback")):
+    path = request.url.path
+    # FastAPI writes the whole upload to a temp file before the endpoint's own
+    # size check runs: refuse oversized bodies up front.
+    if int(request.headers.get("content-length") or 0) > MAX_AUDIO_BYTES + 1024 * 1024:
+        return JSONResponse(status_code=413, content={"detail": "Audio file too large (max 10MB)"})
+    limited = path.startswith(("/predict", "/feedback")) if request.method == "POST" else path == "/tracks"
+    if limited:
         if _rate_limited(_client_ip(request)):
             return JSONResponse(
                 status_code=429,

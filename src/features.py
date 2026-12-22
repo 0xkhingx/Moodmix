@@ -100,20 +100,25 @@ def trim(y, top_db=60, frame_length=2048, hop_length=512):
     return y[start:end], (start, end)
 
 
-def load_audio(path, sr=SR):
-    """Decode any audio file to mono float32 at `sr`.
+MAX_DECODE_SECONDS = 30  # the app records 8 s; never decode more (a 10 MB file can hold ~40 min)
+
+
+def load_audio(path, sr=SR, max_seconds=MAX_DECODE_SECONDS):
+    """Decode the first `max_seconds` of any audio file to mono float32 at `sr`.
 
     soundfile covers wav/flac/ogg; browser recordings (webm/opus, mp4/aac)
     fall back to the ffmpeg binary, as librosa's audioread fallback did.
     """
     try:
-        y, native_sr = sf.read(path, dtype="float32", always_2d=True)
-        return resample(y.mean(axis=1), native_sr, sr)
+        with sf.SoundFile(path) as f:
+            y = f.read(frames=int(max_seconds * f.samplerate), dtype="float32", always_2d=True)
+            return resample(y.mean(axis=1), f.samplerate, sr)
     except Exception:
         if not shutil.which("ffmpeg"):
             raise
     proc = subprocess.run(
-        ["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"],
+        ["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-t", str(max_seconds),
+         "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"],
         capture_output=True, timeout=60, check=True,
     )
     return np.frombuffer(proc.stdout, dtype=np.float32).copy()

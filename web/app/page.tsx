@@ -256,6 +256,9 @@ export default function Home() {
   const textRef = useRef<HTMLTextAreaElement | null>(null);
   const undoRef = useRef<HTMLButtonElement | null>(null);
   const resultHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  // Bumped by every prediction, track load and reset: a response whose number
+  // is no longer current is stale and must not overwrite newer state.
+  const reqRef = useRef(0);
 
   // Per-viewer conveniences restored after mount (avoids SSR/hydration mismatch).
   useEffect(() => {
@@ -455,11 +458,13 @@ export default function Home() {
   }
 
   async function run(path: string, init: RequestInit) {
+    const req = ++reqRef.current;
     setLoading(true);
     setError(null);
     setActiveTrack(null);
     try {
       const data = await callApi(path, init);
+      if (req !== reqRef.current) return;
       setResult(data);
       setActiveTrack(data.tracks[0]?.id ?? null);
       pushHistory({
@@ -471,6 +476,7 @@ export default function Home() {
       // Spotify can be slow; the API returns the mood first. Fetch tracks now.
       if (data.tracks.length === 0) loadTracks(data.emotion, mode);
     } catch (e) {
+      if (req !== reqRef.current) return;
       setError(
         e instanceof Error ? e.message : "Request failed. Please try again.",
       );
@@ -507,12 +513,15 @@ export default function Home() {
 
   // Refresh tracks for a mood without re-running the model.
   async function loadTracks(mood: string, nextMode: Mode): Promise<boolean> {
+    const req = ++reqRef.current;
     setTracksLoading(true);
     setError(null);
     try {
       const data = await callApi<TracksResponse>(
         `/tracks?mood=${encodeURIComponent(mood)}&mode=${nextMode}`,
       );
+      // Superseded: not a failure, so callers must not roll anything back.
+      if (req !== reqRef.current) return true;
       setResult((prev) =>
         prev
           ? {
@@ -528,10 +537,11 @@ export default function Home() {
       setActiveTrack(data.tracks[0]?.id ?? null);
       return true;
     } catch (e) {
+      if (req !== reqRef.current) return true;
       setError(e instanceof Error ? e.message : "Couldn't load tracks.");
       return false;
     } finally {
-      setTracksLoading(false);
+      if (req === reqRef.current) setTracksLoading(false);
     }
   }
 
@@ -571,6 +581,8 @@ export default function Home() {
   }
 
   function reset() {
+    reqRef.current++;
+    setTracksLoading(false);
     setResult(null);
     setError(null);
     setActiveTrack(null);
