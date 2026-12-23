@@ -33,6 +33,7 @@ Check: `GET /health` → `{"status":"ok","speech_model_loaded":true,"text_model_
 | --- | --- |
 | `NEXT_PUBLIC_API_URL` | The API's public HTTPS URL (build fails over to an error message if missing) |
 | `NEXT_PUBLIC_SITE_URL` | The site's own URL (absolute Open Graph / Twitter image links) |
+| `NEXT_PUBLIC_SPOTIFY_CLIENT_ID` | Optional: shows **Save to Spotify** (playlist in the visitor's own account, PKCE login in the browser). Same client ID as the API. In the Spotify dashboard add the site URL with a trailing slash (e.g. `https://themoodmix.vercel.app/`) under Redirect URIs, and testers under User Management: apps in development mode only let allowlisted users log in. Without it, only **Copy links** shows |
 
 - HTTPS is required for the microphone (browsers only allow `getUserMedia` on secure origins).
 - Security headers, the PWA manifest, icons and share images are built in (`web/next.config.js`, `web/app/manifest.ts`).

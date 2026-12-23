@@ -7,6 +7,7 @@ import { Bricolage_Grotesque, Instrument_Sans } from "next/font/google";
 import { MicButton } from "./components/MicButton";
 import { LogoMark } from "./logo";
 import { micLevel } from "./micLevel";
+import { SPOTIFY_CLIENT_ID, finishSave, startSave } from "./spotifySave";
 import { MoodFace } from "./components/MoodFace";
 import {
   ArrowRight,
@@ -105,6 +106,16 @@ type TracksResponse = {
 };
 
 type HistoryEntry = { emotion: string; source: string; at: number };
+
+// Status of "Save to Spotify" / "Copy links", tied to the track list it was for.
+type SaveStatus = {
+  kind: "busy" | "done" | "error";
+  key: string;
+  message: string;
+  url?: string;
+};
+
+const tracksKey = (tracks: Track[]) => tracks.map((t) => t.id).join(",");
 
 type Tab = "voice" | "text";
 const TABS: Tab[] = ["voice", "text"];
@@ -259,6 +270,10 @@ export default function Home() {
   // Bumped by every prediction, track load and reset: a response whose number
   // is no longer current is stale and must not overwrite newer state.
   const reqRef = useRef(0);
+  const trackListRef = useRef<HTMLUListElement | null>(null);
+  const tracksErrorRef = useRef<HTMLParagraphElement | null>(null);
+  const [modKey, setModKey] = useState("Ctrl");
+  const [save, setSave] = useState<SaveStatus | null>(null);
 
   // Per-viewer conveniences restored after mount (avoids SSR/hydration mismatch).
   useEffect(() => {
@@ -266,7 +281,70 @@ export default function Home() {
     const savedMode = readStore<Mode>(MODE_KEY, "match");
     setMode(savedMode === "lift" ? "lift" : "match");
     setBgPaused(readStore<boolean>(BG_PAUSED_KEY, false) === true);
+    if (/Mac|iPhone|iPad/.test(navigator.platform)) setModKey("⌘");
   }, []);
+
+  // Back from Spotify's login page: restore the result and finish the save.
+  useEffect(() => {
+    finishSave().then((r) => {
+      if (!r) return;
+      const restored = r.restore as PredictResponse | null;
+      if (restored) {
+        setResult(restored);
+        setActiveTrack(restored.tracks[0]?.id ?? null);
+      }
+      const key = restored ? tracksKey(restored.tracks) : "";
+      setSave(
+        r.outcome.ok
+          ? { kind: "done", key, message: "Saved to your Spotify.", url: r.outcome.url }
+          : { kind: "error", key, message: r.outcome.message },
+      );
+    });
+  }, []);
+
+  async function saveToSpotify() {
+    if (!result || save?.kind === "busy") return;
+    const key = tracksKey(result.tracks);
+    const label = moodStyle(result.emotion).label;
+    const day = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" }).format(new Date());
+    setSave({ kind: "busy", key, message: "Saving to Spotify…" });
+    const outcome = await startSave(
+      {
+        name: `MoodMix · ${label}${result.mode === "lift" ? " (lift)" : ""} · ${day}`,
+        description: `Picked by MoodMix for a ${label.toLowerCase()} mood.`,
+        uris: result.tracks.map((t) => t.uri).filter(Boolean),
+      },
+      result,
+    );
+    if (outcome)
+      setSave(
+        outcome.ok
+          ? { kind: "done", key, message: "Saved to your Spotify.", url: outcome.url }
+          : { kind: "error", key, message: outcome.message },
+      );
+  }
+
+  async function copyLinks() {
+    if (!result) return;
+    const key = tracksKey(result.tracks);
+    const links = result.tracks.map((t) => t.external_url).filter(Boolean);
+    try {
+      await navigator.clipboard.writeText(links.join("\n"));
+      setSave({
+        kind: "done",
+        key,
+        message: `Copied ${links.length} Spotify links. Paste them into a playlist in the Spotify desktop app.`,
+      });
+    } catch {
+      setSave({ kind: "error", key, message: "Couldn't copy: your browser blocked the clipboard." });
+    }
+  }
+
+  // A track-loading error appears in the tracks card; bring it on screen,
+  // since the control that caused it (a mood chip) may be far below.
+  useEffect(() => {
+    if (error) tracksErrorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
 
   // Keep "2h ago" labels fresh.
   useEffect(() => {
@@ -726,14 +804,24 @@ export default function Home() {
                     glowRef={glowRef}
                   />
                 </div>
-                <p className="mic-hint" aria-live="polite">
-                  {micState === "recording"
-                    ? `Listening… ${Math.max(0, Math.ceil(MAX_RECORD_SECONDS - elapsed))}s left. Tap to finish.`
-                    : micState === "processing"
-                      ? slow
-                        ? "Waking up the server…"
-                        : "Reading your mood…"
-                      : `Tap to record (up to ${MAX_RECORD_SECONDS} seconds)`}
+                <p className="mic-hint">
+                  {/* Announce state changes only; the per-second countdown
+                      stays out of the live region so it isn't read every tick. */}
+                  <span aria-live="polite">
+                    {micState === "recording"
+                      ? "Listening… Tap to finish."
+                      : micState === "processing"
+                        ? slow
+                          ? "Waking up the server…"
+                          : "Reading your mood…"
+                        : `Tap to record (up to ${MAX_RECORD_SECONDS} seconds)`}
+                  </span>
+                  {micState === "recording" && (
+                    <span aria-hidden>
+                      {" "}
+                      {Math.max(0, Math.ceil(MAX_RECORD_SECONDS - elapsed))}s left
+                    </span>
+                  )}
                 </p>
               </div>
             ) : (
@@ -759,7 +847,7 @@ export default function Home() {
                     placeholder="e.g. Finally got the job, I can't stop smiling"
                   />
                   <div className="compose-foot">
-                    <span className="hint">Ctrl + Enter to send</span>
+                    <span className="hint keys-hint">{modKey} + Enter to send</span>
                     <button
                       type="button"
                       className="btn-accent"
@@ -980,8 +1068,13 @@ export default function Home() {
                       ))}
                     </div>
                   </div>
+                  {error && (
+                    <p className="error" role="alert" ref={tracksErrorRef}>
+                      {error}
+                    </p>
+                  )}
                   {hasTracks && (
-                    <ul className="track-list">
+                    <ul className="track-list" ref={trackListRef}>
                       {result.tracks.slice(0, shownTracks).map((t) => (
                         <li key={t.id}>
                           <button
@@ -1018,11 +1111,53 @@ export default function Home() {
                     <button
                       type="button"
                       className="glass-btn more"
-                      onClick={() => setShownTracks((n) => n + TRACKS_STEP)}
+                      onClick={() => {
+                        // The button can vanish (last page): keep keyboard
+                        // users in place by focusing the first new track.
+                        const first = shownTracks;
+                        setShownTracks((n) => n + TRACKS_STEP);
+                        requestAnimationFrame(() =>
+                          trackListRef.current
+                            ?.querySelectorAll<HTMLButtonElement>(".track")
+                            [first]?.focus(),
+                        );
+                      }}
                     >
                       Show more ({result.tracks.length - shownTracks})
                     </button>
                   )}
+                  {hasTracks && (
+                    <div className="save-row">
+                      {SPOTIFY_CLIENT_ID && (
+                        <button
+                          type="button"
+                          className="btn-accent"
+                          onClick={saveToSpotify}
+                          aria-disabled={save?.kind === "busy"}
+                        >
+                          <SpotifyIcon width={16} height={16} /> Save to Spotify
+                        </button>
+                      )}
+                      <button type="button" className="glass-btn" onClick={copyLinks}>
+                        Copy links
+                      </button>
+                    </div>
+                  )}
+                  <p className="hint save-status" role="status">
+                    {save && result && save.key === tracksKey(result.tracks) && (
+                      <>
+                        {save.message}
+                        {save.url && (
+                          <>
+                            {" "}
+                            <a href={save.url} target="_blank" rel="noreferrer">
+                              Open the playlist in Spotify
+                            </a>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </p>
                 </div>
               )}
 
@@ -1091,7 +1226,7 @@ export default function Home() {
               )}
             </div>
 
-            {error && (
+            {error && !(hasTracks || tracksLoading) && (
               <p className="error" role="alert">
                 {error}
               </p>
@@ -1147,7 +1282,7 @@ export default function Home() {
             <button
               type="button"
               className="glass-btn icon-btn"
-              aria-label="Close"
+              aria-label="Close history"
               onClick={() => historyRef.current?.close()}
             >
               <CloseIcon />

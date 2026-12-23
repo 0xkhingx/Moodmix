@@ -957,6 +957,35 @@ button[aria-disabled="true"] {
   min-height: 44px;
 }
 
+/* Save to Spotify / Copy links */
+.save-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.save-row .glass-btn {
+  min-height: 44px;
+}
+
+.save-status {
+  margin-top: 8px;
+  text-align: center;
+}
+
+.save-status:empty {
+  margin: 0;
+}
+
+/* Keyboard shortcut hint is noise on touch-only devices. */
+@media (hover: none) {
+  .keys-hint {
+    visibility: hidden;
+  }
+}
+
 /* "Show more" under the track list */
 .more {
   display: flex;
