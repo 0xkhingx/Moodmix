@@ -1,5 +1,4 @@
-# Production backend image (FastAPI in api.py). Hosts that build the root
-# Dockerfile (Beep, PXXL) get the API. Old Streamlit app: Dockerfile.streamlit.
+# Production backend image (FastAPI in api.py).
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \

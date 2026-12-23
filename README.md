@@ -1,22 +1,13 @@
----
-title: MoodMix
-emoji: 🎵
-colorFrom: gray
-colorTo: green
-sdk: docker
-app_port: 7860
----
-
 # MoodMix
 
-A mood-to-Spotify playlist generator that uses machine learning to detect emotion from speech or text input and creates a curated Spotify playlist based on the detected mood.
+Detects your mood from your voice or a few typed words, then finds Spotify tracks that match it, or lift it. A FastAPI backend (`api.py`) serves the ML models; a Next.js web app (`web/`) is the interface. Deployment: see [DEPLOY.md](DEPLOY.md).
 
 ## Features
 
 - **Speech Emotion Recognition** — Record your voice via microphone; a CNN on log-mel windows classifies emotion, evaluated on actors it never heard
 - **Text Emotion Classification** — Type how you're feeling; a TF-IDF/Logistic Regression model and a GoEmotions RoBERTa model (ONNX) are fused by a learned stacker, covering all 7 moods including neutral (calm) and disgust
-- **Spotify Integration** — Automatically creates a playlist with 10 tracks matching the detected mood using Spotify's search API
-- **Streamlit UI** — Dark-themed interface with Font Awesome icons, mood-colored cards, and track previews
+- **Spotify tracks** — Up to 30 tracks per mood, pooled from human-made mood playlists (genre search as fallback). "Lift" opens with songs that match the mood, then moves toward a better one
+- **Web app** — Next.js, mobile-first, with a WebGL mood gradient background (`web/`)
 
 ## Emotion Classes
 
@@ -34,8 +25,11 @@ A mood-to-Spotify playlist generator that uses machine learning to detect emotio
 
 ```
 moodmix/
-├── app.py                    # Streamlit entry point
-├── requirements.txt          # Dependencies
+├── api.py                    # FastAPI backend (production)
+├── Dockerfile                # API image (requirements-api.txt, no torch)
+├── requirements-api.txt      # Serving dependencies
+├── requirements.txt          # Training dependencies
+├── web/                      # Next.js frontend (Vercel)
 ├── .env                      # Spotify API credentials (not tracked)
 ├── .gitignore
 ├── config/
@@ -60,7 +54,7 @@ moodmix/
     ├── preprocess.py         # TESS + text dataset preprocessing
     ├── train.py              # Model training (CNN + LogisticRegression)
     ├── predict.py            # Unified prediction pipeline
-    ├── spotify_client.py     # Spotify OAuth, search, playlist creation
+    ├── spotify_client.py     # Spotify search + playlist reads (client credentials)
     ├── evaluate.py           # Model evaluation and metrics
     └── plot_training.py      # Training curve visualizations
 ```
@@ -81,7 +75,6 @@ moodmix/
    ```
    SPOTIFY_CLIENT_ID=your_client_id
    SPOTIFY_CLIENT_SECRET=your_client_secret
-   SPOTIFY_REDIRECT_URI=http://127.0.0.1:8888/callback
    ```
 
    Get credentials from the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
@@ -93,7 +86,9 @@ moodmix/
 5. **Run the app**
 
    ```bash
-   streamlit run app.py
+   pip install -r requirements-api.txt && python scripts/fetch_models.py
+   uvicorn api:app --reload --port 8000           # API
+   cd web && npm install && npm run dev           # web app on :3000 (set NEXT_PUBLIC_API_URL=http://localhost:8000)
    ```
 
 ## Datasets
@@ -185,5 +180,5 @@ python src/evaluate.py
 - PyTorch 2.12 (CNN for speech emotion)
 - scikit-learn 1.8 (TF-IDF, Logistic Regression)
 - librosa (audio processing, mel-spectrogram extraction)
-- Streamlit (web UI)
+- FastAPI + ONNX Runtime (serving), Next.js (web app)
 - Spotipy (Spotify Web API)

@@ -4,7 +4,6 @@ torchaudio>=2.0.0
 # Pinned: models/text_mood_pipeline.pkl is a pickle saved with this exact version.
 scikit-learn==1.8.0
 spotipy>=2.23.0
-streamlit>=1.38.0
 numpy>=1.24.0
 python-dotenv>=1.0.0
 scipy>=1.11.0
